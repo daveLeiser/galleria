@@ -19,7 +19,7 @@ export function ContactCTA() {
     return (
         <section
             id="kontakt"
-            className="relative bg-paper py-24 md:py-32 overflow-hidden border-t border-gold/15"
+            className="relative bg-paper py-24 md:py-32 overflow-hidden border-t border-gold/15 scroll-mt-20"
         >
             {/* Subtle paper dot texture */}
             <div className="absolute inset-0 pattern-dots opacity-20 pointer-events-none" />

@@ -45,7 +45,7 @@ export function OpeningHours() {
         <section
             ref={sectionRef}
             id="oeffnungszeiten"
-            className="relative bg-charcoal py-24 md:py-32 overflow-hidden"
+            className="relative bg-charcoal py-24 md:py-32 overflow-hidden scroll-mt-20"
         >
             {/* Subtle Parallax Background Photo – Real Vaulted Atelier */}
             <motion.div
