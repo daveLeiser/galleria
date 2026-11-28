@@ -7,12 +7,15 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 
 interface GalleryFrameSceneProps {
     sectionRef: RefObject<HTMLElement | null>;
+    stageRef?: RefObject<HTMLDivElement | null>;
     ctaHoveredRef?: RefObject<boolean>;
     onLoaded?: () => void;
 }
 
 const FRAME_LANDSCAPE_W = 6.2;
 const FRAME_LANDSCAPE_H = 4.35;
+const APERTURE_LANDSCAPE_W = 5.08;
+const APERTURE_LANDSCAPE_H = 3.23;
 
 function clamp01(v: number): number {
     return Math.max(0, Math.min(1, v));
@@ -142,6 +145,7 @@ function createAtelierEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture 
 
 export function GalleryFrameScene({
     sectionRef,
+    stageRef,
     ctaHoveredRef,
     onLoaded,
 }: GalleryFrameSceneProps) {
@@ -185,24 +189,71 @@ export function GalleryFrameScene({
 
         let isPortrait = false;
         let baseCameraZ = 8.2;
+        let safeCenterWorldY = 0;
 
         const updateLayoutForSize = (w: number, h: number) => {
-            const aspect = Math.max(0.35, w / Math.max(1, h));
-            isPortrait = aspect < 0.85;
+            const safeW = Math.max(240, w);
+            const safeFullH = Math.max(320, h);
+            const aspect = safeW / safeFullH;
             camera.aspect = aspect;
+
+            // Measure live Header height & initial AnnouncementBanner offset so the 3D frame
+            // NEVER overlaps Logo, Nav, Kontakt button, or clips below the fold on any screen size
+            const headerEl = document.querySelector("header");
+            const measuredHeaderH = headerEl ? Math.round(headerEl.getBoundingClientRect().height) : 96;
+            const headerReserve = Math.min(Math.max(measuredHeaderH, 76), 124);
+
+            const stageEl = stageRef?.current;
+            const bannerOffset =
+                stageEl && window.scrollY < 8
+                    ? Math.max(0, Math.min(Math.round(stageEl.getBoundingClientRect().top), 84))
+                    : 0;
+
+            const topPad = headerReserve + (safeFullH < 720 ? 16 : 22);
+            const bottomPad = (safeFullH < 700 ? 44 : 54) + bannerOffset;
+            const safeH = Math.max(210, safeFullH - topPad - bottomPad);
+            const safeAspect = safeW / safeH;
+
+            // Exact geometric crossover: Portrait 4.35x6.20 maximizes area whenever safe box is taller than wide
+            isPortrait = safeAspect < 0.96;
 
             const fovRad = THREE.MathUtils.degToRad(camera.fov);
             const activeW = isPortrait ? FRAME_LANDSCAPE_H : FRAME_LANDSCAPE_W;
             const activeH = isPortrait ? FRAME_LANDSCAPE_W : FRAME_LANDSCAPE_H;
+            const apertureW = isPortrait ? APERTURE_LANDSCAPE_H : APERTURE_LANDSCAPE_W;
+            const apertureH = isPortrait ? APERTURE_LANDSCAPE_W : APERTURE_LANDSCAPE_H;
 
-            const wPad = isPortrait ? 1.08 : 1.12;
-            const hPad = isPortrait ? 1.32 : 1.16;
+            // Fit frame strictly inside (safeW x safeH) with clean breathing margin on all 4 sides
+            const safeHeightFraction = safeH / safeFullH;
+            const wPad = isPortrait ? 1.07 : 1.08;
+            const hPad = 1.06;
 
-            const distForH = (activeH * hPad) / (2 * Math.tan(fovRad / 2));
-            const distForW = (activeW * wPad) / (2 * Math.tan(fovRad / 2) * aspect);
-            baseCameraZ = Math.max(distForH, distForW, isPortrait ? 12.2 : 7.8);
+            const distForSafeH =
+                (activeH * hPad) / (2 * Math.tan(fovRad / 2) * safeHeightFraction);
+            const distForSafeW =
+                (activeW * wPad) / (2 * Math.tan(fovRad / 2) * aspect);
+
+            baseCameraZ = Math.max(distForSafeH, distForSafeW, 7.2);
             camera.position.set(0, 0, baseCameraZ);
             camera.updateProjectionMatrix();
+
+            // Exact pixel center of the safe zone -> exact 3D world Y offset at z=0
+            const centerTopPx = topPad + safeH * 0.5;
+            const deltaYPx = centerTopPx - safeFullH * 0.5;
+            const visHAtZ0 = 2 * baseCameraZ * Math.tan(fovRad / 2);
+            safeCenterWorldY = -(deltaYPx / safeFullH) * visHAtZ0;
+
+            // Publish exact inner passepartout aperture pixel dimensions & center to Hero3D
+            if (stageEl) {
+                const pxPerUnit = safeFullH / visHAtZ0;
+                const apertureWPx = Math.round(apertureW * pxPerUnit);
+                const apertureHPx = Math.round(apertureH * pxPerUnit);
+                stageEl.style.setProperty("--frame-center-y", `${Math.round(centerTopPx)}px`);
+                stageEl.style.setProperty("--frame-aperture-w", `${apertureWPx}px`);
+                stageEl.style.setProperty("--frame-aperture-h", `${apertureHPx}px`);
+                stageEl.style.setProperty("--frame-cue-bottom", `${12 + bannerOffset}px`);
+                stageEl.dataset.frameOrientation = isPortrait ? "portrait" : "landscape";
+            }
         };
         updateLayoutForSize(container.clientWidth, container.clientHeight);
 
@@ -507,15 +558,15 @@ export function GalleryFrameScene({
 
             pivotGroup.rotation.set(frameRotX, frameRotY, frameRotZ);
 
-            // Frame stays serenely anchored in place while dissolving (no upward scroll drift).
-            // Subtle -0.05 offset on portrait mobile balances breathing room between Header and scroll cue.
+            // Frame stays strictly centered inside the measured header-safe zone at scroll=0,
+            // then eases softly toward geometric center during the 3/4 exploded scroll inspection.
             const arrivalScale = 1 - arrivalInv * 0.045;
             const totalScale = arrivalScale * hoverScale;
-            const portraitBaseY = isPortrait ? -0.05 * (1 - mainArc * 0.6) : 0;
+            const anchoredY = safeCenterWorldY * (1 - mainArc * 0.45);
             pivotGroup.scale.setScalar(totalScale);
             pivotGroup.position.set(
                 -mainArc * (isPortrait ? 0.04 : 0.08),
-                portraitBaseY + breatheY,
+                anchoredY + breatheY,
                 -arrivalInv * 0.55 - fadeDepth * 0.28
             );
 
@@ -534,7 +585,7 @@ export function GalleryFrameScene({
             // then gentle soft forward glide as the frame dissolves
             const zoomFactor = isPortrait
                 ? 1 + mainArc * 0.12 - fadeDepth * 0.05
-                : 1 - arcBell * 0.055 - fadeDepth * 0.07;
+                : 1 - arcBell * 0.04 - fadeDepth * 0.06;
             const targetCamZ = baseCameraZ * zoomFactor;
 
             const camAlpha = 1 - Math.exp(-7.5 * dt);
@@ -543,9 +594,9 @@ export function GalleryFrameScene({
             camPos.z += (targetCamZ - camPos.z) * camAlpha;
             camera.position.copy(camPos);
 
-            // Gently bias camera lookAt toward the sculpted corner relief during 3/4 peak
+            // Track frame center gently so perspective stays balanced across safe-zone offset
             const targetLookX = mainArc * (isPortrait ? 0.08 : 0.22);
-            const targetLookY = arcBell * 0.06;
+            const targetLookY = anchoredY * 0.25 + arcBell * 0.06;
             lookAtTarget.x += (targetLookX - lookAtTarget.x) * camAlpha;
             lookAtTarget.y += (targetLookY - lookAtTarget.y) * camAlpha;
             camera.lookAt(lookAtTarget);
@@ -613,7 +664,7 @@ export function GalleryFrameScene({
                 container.removeChild(renderer.domElement);
             }
         };
-    }, [sectionRef, ctaHoveredRef, onLoaded]);
+    }, [sectionRef, stageRef, ctaHoveredRef, onLoaded]);
 
     return (
         <div
